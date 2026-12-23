@@ -1,0 +1,196 @@
+/* Tant que html.intro est là, la page est blanche et l'intro la révèle morceau par morceau. */
+html.intro [data-intro]:not(.on),
+html.intro [data-intro-rest] {
+  visibility: hidden;
+}
+html.intro {
+  overflow-x: clip;
+}
+[data-intro-rest] {
+  transition: opacity 0.6s;
+}
+html.intro [data-intro-rest] {
+  opacity: 0;
+}
+
+#intro-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  overflow: hidden;
+  pointer-events: none;
+  font-family: ui-sans-serif, system-ui, sans-serif;
+}
+#intro-layer > svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.intro-cover {
+  position: absolute;
+  inset: 0;
+  z-index: -10;
+  background: #fff radial-gradient(#c3cede 1.1px, transparent 1.3px) 0 0/26px 26px;
+  transition: opacity 0.7s;
+}
+
+.intro-cur {
+  position: absolute;
+  left: 0;
+  top: 0;
+  color: var(--c);
+  will-change: transform;
+  z-index: 3;
+}
+.intro-cur svg {
+  display: block;
+  width: 26px;
+  height: 26px;
+  filter: drop-shadow(0 2px 3px #0f172a40);
+  transition: scale 0.12s;
+  transform-origin: 2px 2px;
+}
+.intro-cur.down svg {
+  scale: 0.78;
+}
+.intro-cur span {
+  position: absolute;
+  left: 20px;
+  top: 22px;
+  background: var(--c);
+  color: #fff;
+  font-weight: 600;
+  font-size: 15px;
+  line-height: 1;
+  padding: 7px 11px;
+  border-radius: 4px 14px 14px;
+  white-space: nowrap;
+  box-shadow: 0 2px 6px #0f172a26;
+}
+.intro-cur.flip span {
+  left: auto;
+  right: 4px;
+  border-radius: 14px 4px 14px 14px;
+}
+.intro-cur.say span {
+  font-size: 18px;
+  padding: 11px 15px;
+  border-radius: 4px 20px 20px;
+}
+.intro-cur.flip.say span {
+  border-radius: 20px 4px 20px 20px;
+}
+.intro-cur svg,
+.intro-cur span {
+  animation: intro-bob 2.6s ease-in-out infinite;
+  animation-delay: var(--d);
+}
+@keyframes intro-bob {
+  50% {
+    translate: 3px 5px;
+  }
+}
+
+.intro-sel {
+  position: absolute;
+  left: 0;
+  top: 0;
+  border: 1.5px solid var(--c);
+  transition: opacity 0.25s;
+  z-index: 2;
+}
+.intro-sel i {
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  background: #fff;
+  border: 1.5px solid var(--c);
+}
+.intro-sel i:nth-child(1) {
+  left: -5px;
+  top: -5px;
+}
+.intro-sel i:nth-child(2) {
+  right: -5px;
+  top: -5px;
+}
+.intro-sel i:nth-child(3) {
+  left: -5px;
+  bottom: -5px;
+}
+.intro-sel i:nth-child(4) {
+  right: -5px;
+  bottom: -5px;
+}
+.intro-sel em {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 50%;
+  translate: -50%;
+  background: var(--c);
+  color: #fff;
+  font:
+    600 12px/1 ui-sans-serif,
+    system-ui;
+  padding: 4px 6px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+.intro-gen {
+  position: absolute;
+  border-radius: 16px;
+  z-index: 1;
+}
+.intro-tok {
+  opacity: 0;
+  transition: opacity 0.22s;
+}
+.intro-tok.on {
+  opacity: 1;
+}
+.intro-pick {
+  background: color-mix(in srgb, var(--c) 28%, transparent);
+}
+.intro-caret::after {
+  content: '';
+  display: inline-block;
+  width: 0.05em;
+  height: 0.9em;
+  margin-left: 0.04em;
+  vertical-align: -0.1em;
+  background: var(--c);
+}
+
+/* Le bouton : dans la page au repos, par-dessus tout pendant l'intro */
+#intro-btn {
+  margin: 24px 0 32px;
+}
+@media (min-width: 1024px) {
+  #intro-btn {
+    position: absolute;
+    bottom: 28px;
+    margin: 0;
+  }
+}
+html.intro #intro-btn {
+  position: fixed;
+  left: 20px;
+  bottom: 20px;
+  margin: 0;
+  z-index: 61;
+}
+@media (max-width: 640px) {
+  .intro-cur span {
+    font-size: 13px;
+    padding: 6px 9px;
+  }
+  .intro-cur.say span {
+    font-size: 15px;
+  }
+  .intro-cur svg {
+    width: 22px;
+    height: 22px;
+  }
+}

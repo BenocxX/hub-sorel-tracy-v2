@@ -6,6 +6,9 @@
 </script>
 
 <HeroSection />
-<BentoSection />
-<TeacherSection />
-<SponsorSection />
+<!-- Caché pendant l'intro, comme le pied de page (hero-intro.css) -->
+<div data-intro-rest class="contents">
+  <BentoSection />
+  <TeacherSection />
+  <SponsorSection />
+</div>

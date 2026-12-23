@@ -16,6 +16,11 @@ declare global {
       breadcrumbs?: Breadcrumb[];
     }
   }
+
+  interface Window {
+    /** État de l'intro de la page d'accueil (voir hero-intro.svelte) */
+    hubIntro?: 'checked' | 'mounted';
+  }
 }
 
 declare module '@tanstack/table-core' {

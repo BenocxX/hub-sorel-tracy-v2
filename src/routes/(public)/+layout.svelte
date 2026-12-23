@@ -18,5 +18,7 @@
   <main class="flex flex-1 flex-col gap-40 pb-16 pt-32 sm:gap-48 [&:has(.ignore-nav-padding)]:pt-0">
     {@render children()}
   </main>
-  <Footer class="container mx-auto" />
+  <div data-intro-rest>
+    <Footer class="container mx-auto" />
+  </div>
 </div>

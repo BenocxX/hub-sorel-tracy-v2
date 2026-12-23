@@ -37,11 +37,11 @@
   <div class="container mx-auto flex items-center justify-between">
     <div class="flex h-16 items-center justify-between gap-8">
       <div class="flex flex-shrink-0 items-center gap-4">
-        <a href={resolve('/')}>
+        <a href={resolve('/')} data-intro="logo">
           <Logo class="h-10 w-auto" />
         </a>
       </div>
-      <div class="hidden h-full items-center gap-4 md:flex">
+      <div class="hidden h-full items-center gap-4 md:flex" data-intro="nav">
         {#each links as link (link.label + link.href)}
           <div class="relative h-full">
             <a
@@ -61,7 +61,7 @@
       </div>
     </div>
     <div class="flex items-center gap-4">
-      <Button href={resolve('/savant')}>
+      <Button href={resolve('/savant')} data-intro="savant">
         <span>
           Accéder à <em>Savant</em>
         </span>
@@ -69,7 +69,7 @@
       <Sheet.Root>
         <Sheet.Trigger>
           {#snippet child({ props })}
-            <Button size="icon" variant="ghost" class="md:hidden" {...props}>
+            <Button size="icon" variant="ghost" class="md:hidden" data-intro="menu" {...props}>
               <span class="sr-only">Ouvrir le menu</span>
               <Menu class="!size-6" />
             </Button>
@@ -101,14 +101,15 @@
           </Sheet.Footer>
         </Sheet.Content>
       </Sheet.Root>
-      <Separator orientation="vertical" class="hidden h-9 lg:block" />
-      {#each socials.filter((social) => social.isPrimary) as social (social.name)}
+      <Separator orientation="vertical" class="hidden h-9 lg:block" data-intro="sep" />
+      {#each socials.filter((social) => social.isPrimary) as social, i (social.name)}
         <Button
           href={social.href}
           size="icon"
           variant="ghost"
           class="hidden text-foreground-discreet lg:flex"
           target="_blank"
+          data-intro="s{i + 1}"
         >
           <span class="sr-only">{social.name}</span>
           <social.icon aria-hidden="true" class="!size-6" />
