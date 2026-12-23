@@ -48,6 +48,16 @@
         >
           HUB du Cégep de Sorel-Tracy
         </a>
+        <span class="block">
+          Animation d'accueil inspirée de
+          <a
+            href="https://califa.github.io/swarm-site/"
+            target="_blank"
+            class="link font-semibold text-foreground-discreet hover:text-foreground"
+          >
+            Swarm</a
+          >, de Joel Califa
+        </span>
       </p>
     </div>
   </div>

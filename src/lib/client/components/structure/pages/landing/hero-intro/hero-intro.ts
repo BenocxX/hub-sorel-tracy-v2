@@ -1,23 +1,36 @@
 // L'intro de la page d'accueil : des curseurs d'IA dessinent la section d'accueil.
-// Rien n'est généré, tout est scénarisé dans play(). Les éléments animés portent un attribut data-intro.
+// Tout est scénarisé dans play() : chaque curseur apparaît, fait sa tâche, puis disparaît.
+// Les éléments animés portent un attribut data-intro.
 // Elle joue une fois par appareil (localStorage), puis seulement avec le bouton.
 import './hero-intro.css';
 
 export const STORAGE_KEY = 'hub-intro-vue';
-const PACE = 1.1; // 1 = environ 11 secondes, 1.1 = environ 12
+// Lenteur de la construction et de la correction finale : plus grand = plus lent
+const BUILD_PACE = 1.1;
+const FINALE_PACE = 1;
 
 type Box = { x: number; y: number; w: number; h: number };
+type Side = 'left' | 'right' | 'top' | 'bottom';
 type Title = ReturnType<typeof prepareTitle>;
 
 const STOP = Symbol('stop');
 const undo: (() => void)[] = []; // ce que l'intro a changé dans la page, à défaire à la fin
 let root: HTMLElement, hero: HTMLElement, slab: HTMLElement, btn: HTMLElement;
-let onChange: ((playing: boolean) => void) | undefined;
+// playing : la page est en mode intro. busy : un curseur est en train de bouger.
+let onChange: ((playing: boolean, busy: boolean) => void) | undefined;
 let run = 0;
-let t0 = 0;
+let pace = BUILD_PACE;
+// Les réglages retenus. La barre de test permet d'essayer les autres, en développement
+export const options = {
+  texts: 'boite' as 'boite' | 'diagonale' | 'mots', // Opus et Astra
+  logos: 'un' as 'ensemble' | 'un', // Gemini
+  note: false, // la bulle de Claude
+  edges: true, // les curseurs entrent par le bord de l'écran, au lieu d'apparaître sur place
+};
+// Les curseurs défilent avec la page, sauf ceux qui travaillent dans la barre du haut, qui est fixe
 let layer: HTMLElement | null = null;
+let barLayer: HTMLElement | null = null;
 let svg: SVGSVGElement;
-let mouse: [number, number] | null = null;
 
 const find = (n: string) => document.querySelector<HTMLElement>(`[data-intro="${n}"]`);
 const $ = (n: string) => {
@@ -30,20 +43,23 @@ const vw = () => root.clientWidth,
   vh = () => innerHeight;
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
-const box = (el: Element): Box => {
-  const b = el.getBoundingClientRect();
-  return { x: b.left, y: b.top, w: b.width, h: b.height };
-};
+// Position dans la page, pour que le défilement ne décale rien (dans l'écran pour la barre du haut, fixe)
+const place = (el: Element, b: DOMRect): Box => ({
+  x: b.left,
+  y: b.top + (el.closest('header') ? 0 : scrollY),
+  w: b.width,
+  h: b.height,
+});
+const box = (el: Element) => place(el, el.getBoundingClientRect());
 const shown = (el: Element | null): el is HTMLElement => !!el && el.getClientRects().length > 0;
 const textBox = (el: Element): Box => {
   const r = document.createRange();
   r.selectNodeContents(el);
-  const b = r.getBoundingClientRect();
-  return { x: b.left, y: b.top, w: b.width, h: b.height };
+  return place(el, r.getBoundingClientRect());
 };
 
 function tween(id: number, ms: number, fn?: (t: number) => void) {
-  ms *= PACE;
+  ms *= pace;
   return new Promise<void>((ok, no) => {
     const start = performance.now();
     const tick = (now: number) => {
@@ -68,8 +84,8 @@ function swap(el: HTMLElement, nodes: Node[]) {
   el.replaceChildren(...nodes);
 }
 
-// Découpe le texte en jetons, en gardant les balises (<em>...) en place
-function tokens(el: HTMLElement) {
+// Découpe le texte en mots ou en lettres, en gardant les balises (<em>...) en place
+function tokens(el: HTMLElement, by: 'mot' | 'lettre' = 'mot') {
   swap(
     el,
     [...el.childNodes].map((n) => n.cloneNode(true))
@@ -79,8 +95,9 @@ function tokens(el: HTMLElement) {
     out: HTMLElement[] = [];
   while (walk.nextNode()) nodes.push(walk.currentNode as Text);
   for (const n of nodes) {
-    const f = document.createDocumentFragment();
-    for (const part of n.data.split(/(\s+)/)) {
+    if (!n.data.trim()) continue;
+    const f = document.createElement('span'); // un seul élément, pour ne pas défaire les boutons en flex
+    for (const part of by === 'mot' ? n.data.split(/(\s+)/) : n.data.replace(/\s+/g, ' ')) {
       if (!part.trim()) {
         f.append(part);
         continue;
@@ -96,7 +113,18 @@ function tokens(el: HTMLElement) {
   return out;
 }
 
+// Change le style d'un élément le temps de l'intro
+function style(el: HTMLElement, css: Partial<CSSStyleDeclaration>) {
+  const before = el.getAttribute('style');
+  undo.push(() => {
+    if (before === null) el.removeAttribute('style');
+    else el.setAttribute('style', before);
+  });
+  Object.assign(el.style, css);
+}
+
 class Agent {
+  entered = false; // déjà venu dans l'écran
   x = 0;
   y = 0;
   bend: number;
@@ -107,7 +135,9 @@ class Agent {
     public name: string,
     public color: string,
     x: number,
-    y: number
+    y: number,
+    public layer: HTMLElement,
+    public side?: Side // par où il entre ; sinon, par le bord le plus proche
   ) {
     this.bend = name.length % 2 ? 1 : -1;
     this.el.className = 'intro-cur';
@@ -117,26 +147,60 @@ class Agent {
       '<svg viewBox="0 0 22 22"><path d="M2 2l6.4 17.5 2.7-7.4 7.4-2.7z" fill="currentColor" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg><span></span>';
     this.tag = this.el.lastElementChild as HTMLElement;
     this.tag.textContent = name;
-    layer!.append(this.el);
-    this.at(x, y);
+    this.layer.append(this.el);
+    if (options.edges) {
+      this.at(-400, -400);
+    } else {
+      this.at(x, y);
+      this.el.animate({ opacity: [0, 1] }, 220);
+    }
+    this.entered = !options.edges;
+  }
+  async leave() {
+    await this.wait(120);
+    await tween(this.id, 240, (t) => (this.el.style.opacity = `${1 - t}`));
+    this.el.remove();
   }
   at(x: number, y: number) {
+    this.entered = true;
     this.x = x;
     this.y = y;
     this.el.style.transform = `translate(${x}px,${y}px)`;
-    this.el.classList.toggle('flip', x > vw() - 150 && x < vw());
+  }
+  // Le bas de ce que le visiteur voit
+  bottom() {
+    return vh() + (this.layer === barLayer ? 0 : scrollY);
   }
   seen(x: number, y: number) {
-    this.at(x, clamp(y, 4, vh() - 50));
+    this.at(x, clamp(y, 4, this.bottom() - 50));
   } // reste visible même si l'élément dépasse l'écran
   wait(ms: number) {
     return tween(this.id, ms);
   }
-  until(ms: number) {
-    return tween(this.id, ms - (performance.now() - t0) / PACE);
+  // Entrer par un bord de l'écran, droit vers l'endroit où il va travailler
+  enter(x: number, y: number, ms = 0) {
+    const bottom = this.bottom(),
+      top = bottom - vh(),
+      away = { left: x, right: vw() - x, top: y - top, bottom: bottom - y };
+    const nearest = (Object.keys(away) as Side[]).reduce((a, b) => (away[b] < away[a] ? b : a));
+    // Le visiteur a défilé ailleurs : par la gauche, hors de sa vue
+    const side = y < top || y > bottom ? 'left' : (this.side ?? nearest);
+    const slant = 50 * this.bend;
+    const [x0, y0] = {
+      left: [-140, y + slant],
+      right: [vw() + 30, y + slant],
+      top: [x + slant, top - 70],
+      bottom: [x + slant, bottom + 20],
+    }[side];
+    this.at(x0, y0);
+    return tween(this.id, Math.max(ms, 380 + Math.hypot(x - x0, y - y0) * 0.6), (t) => {
+      const e = 1 - Math.pow(1 - t, 3); // arrive vite, freine sur sa cible
+      this.at(x0 + (x - x0) * e, y0 + (y - y0) * e);
+    });
   }
   go(x: number, y: number, ms?: number) {
-    y = clamp(y, -120, vh() + 120);
+    y = clamp(y, -120, this.bottom() + 120);
+    if (!this.entered) return this.enter(x, y, ms);
     const { x: x0, y: y0 } = this,
       dx = x - x0,
       dy = y - y0;
@@ -153,23 +217,13 @@ class Agent {
   down(on: boolean) {
     this.el.classList.toggle('down', on);
   }
-  async say(text: string, hold: number) {
-    this.el.classList.add('say');
-    await tween(
-      this.id,
-      text.length * 30,
-      (t) => (this.tag.textContent = text.slice(0, Math.max(1, Math.ceil(t * text.length))))
-    );
-    await this.wait(hold);
-    this.el.classList.remove('say');
-    this.tag.textContent = this.name;
-  }
   frame() {
     const s = document.createElement('div');
     s.className = 'intro-sel';
+    s.style.transform = 'translate(-999px,-999px)'; // hors de vue jusqu'au premier set()
     s.style.setProperty('--c', this.color);
     s.innerHTML = '<i></i><i></i><i></i><i></i><em></em>';
-    layer!.append(s);
+    this.layer.append(s);
     const label = s.lastElementChild as HTMLElement;
     return {
       set(x: number, y: number, w: number, h: number) {
@@ -177,6 +231,10 @@ class Agent {
         s.style.width = w + 'px';
         s.style.height = h + 'px';
         label.textContent = `${Math.round(w)} × ${Math.round(h)}`;
+      },
+      el: s,
+      label(text: string) {
+        label.textContent = text;
       },
       end() {
         s.style.opacity = '0';
@@ -198,31 +256,120 @@ class Agent {
     this.down(false);
     return f;
   }
-  async bring(el: HTMLElement | null, dx: number, dy: number, ms = 420) {
+  async click() {
+    this.down(true);
+    await this.wait(80);
+    this.down(false);
+  }
+  // Étirer un bouton à partir d'un point, écrire dedans, puis le glisser à sa place
+  async makeButton(el: HTMLElement | null, dx: number, dy: number) {
     if (!shown(el)) return;
     const r = box(el),
-      f = this.frame(),
-      gx = r.x + r.w * 0.7,
-      gy = r.y + r.h * 0.6;
-    f.set(-999, -999, 0, 0);
-    await this.go(gx + dx, gy + dy);
-    this.down(true);
+      letters = tokens(el, 'lettre'),
+      icons = [...el.querySelectorAll<SVGElement>('svg')];
+    for (const i of icons) i.style.opacity = '0';
+    await this.go(r.x + dx, r.y + dy);
+    style(el, { translate: `${dx}px ${dy}px`, clipPath: 'inset(0 100% 100% 0)' });
     el.classList.add('on');
-    undo.push(() => {
-      el.style.translate = '';
+    const f = await this.drag({ x: r.x + dx, y: r.y + dy, w: r.w, h: r.h }, 480, (e) => {
+      const rest = 100 - e * 100;
+      el.style.clipPath = `inset(0 ${rest}% ${rest}% 0 round 6px)`;
     });
-    await tween(this.id, ms, (t) => {
+    el.style.clipPath = '';
+    let n = 0;
+    await tween(this.id, letters.length * 32, (t) => {
+      while (n < Math.ceil(t * letters.length)) letters[n++].classList.add('on');
+    });
+    for (const i of icons) {
+      i.style.opacity = '';
+      i.animate({ opacity: [0, 1], scale: [0.3, 1] }, 260);
+    }
+    const gx = r.x + r.w * 0.7,
+      gy = r.y + r.h * 0.6;
+    await this.go(gx + dx, gy + dy, 220);
+    this.down(true);
+    await tween(this.id, 460, (t) => {
       const k = 1 - ease(t);
       el.style.translate = `${dx * k}px ${dy * k}px`;
-      f.set(r.x - 4 + dx * k, r.y - 4 + dy * k, r.w + 8, r.h + 8);
+      f.set(r.x + dx * k, r.y + dy * k, r.w, r.h);
       this.seen(gx + dx * k, gy + dy * k);
     });
     el.style.translate = '';
     this.down(false);
     f.end();
   }
-  // Le texte arrive jeton par jeton, comme la réponse d'un modèle
-  async stream(el: HTMLElement, ms: number) {
+  // Un clic, et l'icône éclot dans un petit cercle
+  async pop(el: HTMLElement | null, ms = 280) {
+    if (!shown(el)) return;
+    const r = box(el),
+      x = r.x + r.w / 2,
+      y = r.y + r.h / 2;
+    await this.go(x, y + 4, ms);
+    this.down(true);
+    el.classList.add('on');
+    el.animate(
+      { opacity: [0, 1, 1], scale: [0.2, 1.25, 1], rotate: ['-30deg', '6deg', '0deg'] },
+      { duration: 420 * pace, easing: 'ease-out' }
+    );
+    const ring = document.createElement('div');
+    ring.className = 'intro-ring';
+    ring.style.cssText = `--c:${this.color};left:${x - 22}px;top:${y - 22}px`;
+    this.layer.append(ring);
+    ring
+      .animate(
+        { opacity: [0.7, 0], scale: [0.3, 1.3] },
+        { duration: 480 * pace, easing: 'ease-out' }
+      )
+      .finished.then(
+        () => ring.remove(),
+        () => ring.remove()
+      );
+    await this.wait(110);
+    this.down(false);
+  }
+  // Tirer une zone de texte, puis taper dedans lettre par lettre
+  async typeBox(el: HTMLElement, ms: number) {
+    const r = box(el),
+      letters = tokens(el, 'lettre');
+    for (const l of letters) l.style.transition = 'none'; // tapées net, sans fondu
+    el.style.setProperty('--c', this.color);
+    undo.push(() => el.style.removeProperty('--c'));
+    el.classList.add('on');
+    const f = await this.drag({ x: r.x - 8, y: r.y - 6, w: r.w + 16, h: r.h + 12 }, 480);
+    let n = 0;
+    await tween(this.id, ms, (t) => {
+      const to = Math.ceil(t * letters.length);
+      if (to === n) return;
+      letters[n - 1]?.classList.remove('typing');
+      while (n < to) letters[n++].classList.add('on');
+      letters[n - 1].classList.add('typing');
+    });
+    await this.wait(250);
+    letters[n - 1]?.classList.remove('typing');
+    f.end();
+  }
+  // Faire apparaître un texte : tapé dans une zone de texte, en diagonale (masque) ou mot à mot
+  async write(el: HTMLElement, boxMs: number, diagonalMs: number, wordsMs: number) {
+    if (options.texts === 'boite') return this.typeBox(el, boxMs);
+    if (options.texts === 'mots') return this.writeWords(el, wordsMs);
+    const r = box(el),
+      soft = 22;
+    const mask = (p: number) => {
+      const g = `linear-gradient(to bottom right, #000 ${p}%, transparent ${p + soft}%)`;
+      el.style.setProperty('-webkit-mask-image', g);
+      el.style.setProperty('mask-image', g);
+    };
+    await this.go(r.x, r.y);
+    style(el, {});
+    mask(-soft);
+    el.classList.add('on');
+    await tween(this.id, diagonalMs, (t) => {
+      const e = t * t * (3 - 2 * t);
+      mask(-soft + e * (100 + soft));
+      this.seen(r.x + r.w * e, r.y + r.h * e);
+    });
+  }
+  async writeWords(el: HTMLElement, ms: number) {
     const toks = tokens(el),
       spots = toks.map(box);
     await this.go(spots[0].x + 8, spots[0].y + spots[0].h * 0.7);
@@ -234,7 +381,7 @@ class Agent {
       if (!s) return;
       const tx = s.x + s.w + 4,
         ty = s.y + s.h * 0.7;
-      this.seen(this.x + (tx - this.x) * 0.35, this.y + (ty - this.y) * 0.35);
+      this.seen(this.x + (tx - this.x) * 0.2, this.y + (ty - this.y) * 0.2);
     });
   }
 }
@@ -245,12 +392,13 @@ class Agent {
 async function rollLogo(a: Agent, el: HTMLElement) {
   const r = box(el),
     from = -(r.x + r.w + 30);
-  await a.go(from - 10, r.y + r.h * 0.55, 380);
+  a.at(r.x + from - 14, r.y + r.h * 0.55); // caché derrière le logo, hors de l'écran : ils entrent ensemble
+  el.style.transform = `translateX(${from}px)`; // déjà hors de l'écran quand il devient visible
   el.classList.add('on');
   undo.push(() => {
     el.style.transform = '';
   });
-  await tween(a.id, 800, (t) => {
+  await tween(a.id, 950, (t) => {
     const k = 1 - (1 - Math.pow(1 - t, 3)),
       dx = from * k;
     el.style.transform = `translateX(${dx}px) rotate(${dx / (r.w / 2)}rad)`;
@@ -259,7 +407,132 @@ async function rollLogo(a: Agent, el: HTMLElement) {
   el.style.transform = '';
 }
 
-// La diagonale : tracée à la plume sur toute la hauteur, puis le fond se déploie à partir d'elle
+// Le menu : une zone de texte, le mot écrit dedans, puis le trait bleu tiré dessous
+async function drawNav(a: Agent, nav: HTMLElement | null) {
+  if (!shown(nav)) return;
+  for (const link of nav.querySelectorAll('a')) {
+    const line = link.nextElementSibling as HTMLElement | null,
+      r = textBox(link),
+      letters = tokens(link, 'lettre');
+    if (line) style(line, { clipPath: 'inset(0 100% 0 0)' });
+    nav.classList.add('on');
+    const f = await a.drag({ x: r.x - 6, y: r.y - 4, w: r.w + 12, h: r.h + 8 }, 340);
+    let n = 0;
+    await tween(a.id, letters.length * 65, (t) => {
+      while (n < Math.ceil(t * letters.length)) letters[n++].classList.add('on');
+    });
+    f.end();
+    if (!line) continue;
+    const l = box(line);
+    await a.go(l.x, l.y + 1, 260);
+    a.down(true);
+    await tween(a.id, 420, (t) => {
+      const e = ease(t);
+      line.style.clipPath = `inset(0 ${100 - e * 100}% 0 0)`;
+      a.at(l.x + l.w * e, l.y + 1);
+    });
+    a.down(false);
+  }
+}
+
+// Les réseaux sociaux, édités tous ensemble : trois petits carrés, sélectionnés, agrandis,
+// espacés comme avec un gap, puis changés en icônes un par un
+async function placeSocials(a: Agent, all: (HTMLElement | null)[]) {
+  const els = all.filter(shown);
+  if (!els.length) return;
+  const goal = els.map((el) => box(el.querySelector('svg') ?? el)),
+    n = goal.length,
+    end = goal[n - 1],
+    mid = (goal[0].x + end.x + end.w) / 2,
+    y = end.y + end.h / 2,
+    lastStep = n > 1 ? goal[1].x - goal[0].x : 0;
+  let size = 10,
+    step = 15;
+  const cx = (i: number) => mid + (i - (n - 1) / 2) * step;
+  const add = (name: string) => {
+    const el = document.createElement('div');
+    el.className = name;
+    a.layer.append(el);
+    return el;
+  };
+  const put = (el: HTMLElement, x: number, w: number, h: number) =>
+    Object.assign(el.style, {
+      left: `${x - w / 2}px`,
+      top: `${y - h / 2}px`,
+      width: `${w}px`,
+      height: `${h}px`,
+    });
+
+  const squares: HTMLElement[] = [];
+  for (let i = 0; i < n; i++) {
+    await a.go(cx(i), y, i ? 110 : 280);
+    const s = add('intro-square');
+    put(s, cx(i), size, size);
+    s.animate({ scale: [0, 1.3, 1] }, 200);
+    squares.push(s);
+    await a.click();
+  }
+
+  const around = () => ({
+    x: cx(0) - size / 2 - 6,
+    y: y - size / 2 - 6,
+    w: cx(n - 1) - cx(0) + size + 12,
+    h: size + 12,
+  });
+  const group = await a.drag(around(), 320),
+    frames = squares.map(() => a.frame()),
+    gaps = squares.slice(1).map(() => add('intro-gap'));
+  group.el.classList.add('intro-group');
+  for (const f of frames) f.el.classList.add('intro-small');
+  const draw = (label: string) => {
+    const g = around();
+    group.set(g.x, g.y, g.w, g.h);
+    group.label(label);
+    squares.forEach((s, i) => {
+      put(s, cx(i), size, size);
+      frames[i].set(cx(i) - size / 2, y - size / 2, size, size);
+      frames[i].label('');
+    });
+    gaps.forEach((g, i) => put(g, (cx(i) + cx(i + 1)) / 2, Math.max(0, step - size), size));
+  };
+  const corner = () => a.at(cx(n - 1) + size / 2, y + size / 2);
+
+  // Agrandir : on tire le coin d'un seul, les trois suivent
+  draw(`${n} éléments`);
+  await a.go(cx(n - 1) + size / 2, y + size / 2, 200);
+  a.down(true);
+  const [size0, step0] = [size, step];
+  await tween(a.id, 480, (t) => {
+    size = size0 + (end.w - size0) * ease(t);
+    step = step0 + (end.w + 2 - step0) * ease(t);
+    draw(`${Math.round(size)} × ${Math.round(size)}`);
+    corner();
+  });
+  a.down(false);
+  await a.wait(100);
+
+  // Espacer
+  a.down(true);
+  const step1 = step;
+  for (const g of gaps) g.classList.add('on');
+  await tween(a.id, 560, (t) => {
+    step = step1 + (lastStep - step1) * ease(t);
+    draw(`Écart ${Math.round(step - size)}`);
+    corner();
+  });
+  a.down(false);
+  await a.wait(180);
+  for (const f of [...frames, group]) f.end();
+  for (const g of gaps) g.remove();
+
+  for (let i = 0; i < n; i++) {
+    await a.go(cx(i), y + 4, 180);
+    squares[i].animate({ opacity: [1, 0], scale: [1, 0.4] }, { duration: 160, fill: 'forwards' });
+    await a.pop(els[i], 0);
+  }
+}
+
+// La diagonale : tracée d'un seul geste depuis le bas de l'écran, puis le fond se déploie à partir d'elle
 function slope() {
   const h = box(hero),
     tan = Math.tan(Math.PI / 6),
@@ -269,17 +542,17 @@ function slope() {
 async function drawDiagonal(a: Agent, covers: HTMLElement[]) {
   const s = slope(),
     yTop = Math.max(0, (s.R - s.h.w) / s.tan),
-    yLow = Math.min(vh() - s.h.y, s.R / s.tan);
+    yLow = Math.min(a.bottom() - s.h.y, s.R / s.tan);
   const p = (y: number) => [s.x(y) + s.h.x, y + s.h.y],
-    [x0, y0] = p(yLow),
+    start = options.edges ? yLow + (yLow < s.R / s.tan ? 90 : 260) : Math.min(yLow + 90, s.h.h),
+    [x0, y0] = p(start), // sous l'écran, mais jamais plus bas que la section d'accueil
     [x1, y1] = p(yTop);
-  await a.go(x0, y0, 650);
+  a.at(x0, y0);
   a.down(true);
-  svg.innerHTML =
-    `<line x1="${x0}" y1="${y0}" x2="${x0}" y2="${y0}" stroke="${a.color}" stroke-width="3" stroke-linecap="round"/>` +
-    `<rect x="${x0 - 6}" y="${y0 - 14}" width="11" height="11" fill="#fff" stroke="${a.color}" stroke-width="2"/>`;
+  svg.style.height = `${s.h.y + s.h.h}px`;
+  svg.innerHTML = `<line x1="${x0}" y1="${y0}" x2="${x0}" y2="${y0}" stroke="${a.color}" stroke-width="3" stroke-linecap="round"/>`;
   const line = svg.firstElementChild as SVGLineElement;
-  await tween(a.id, 950, (t) => {
+  await tween(a.id, 1250, (t) => {
     const e = ease(t),
       x = x0 + (x1 - x0) * e,
       y = y0 + (y1 - y0) * e;
@@ -295,111 +568,54 @@ async function drawDiagonal(a: Agent, covers: HTMLElement[]) {
     `polygon(${s.R + from}px 0,${s.R + to}px 0,${s.x(H) + to}px ${H}px,${s.x(H) + from}px ${H}px)`;
   left.style.clipPath = strip(-9999, 0);
   const band = document.createElement('div');
-  band.style.cssText = `position:absolute;inset:0;z-index:-10;background:linear-gradient(120deg,#37acf9,#016ec1)`;
+  band.style.cssText = `position:absolute;inset:0;z-index:-10;background:linear-gradient(120deg,#e8edf3,#cbd5e1)`;
+  // Découpés avant d'être affichés : sinon la barre couvre tout le fond pendant une image
+  band.style.clipPath = strip(0, 0);
+  right.style.clipPath = strip(0, 9999);
   right.after(band);
   undo.push(() => band.remove());
   const far = W - s.x(H) + 60;
-  const wipe = tween(a.id, 900, (t) => {
+  // Le curseur accompagne le front jusqu'à sortir de l'écran
+  await tween(a.id, 1350, (t) => {
     const d = far * ease(t),
       lag = far * ease(clamp((t - 0.22) / 0.78, 0, 1));
     right.style.clipPath = strip(d, 9999);
     band.style.clipPath = strip(lag, d);
     line.style.opacity = `${1 - t}`;
+    const y = yTop + (Math.max(yTop, vh() * 0.4) - yTop) * ease(Math.min(1, t * 1.4));
+    a.at(s.x(y) + d + s.h.x, y + s.h.y);
   });
-  await Promise.all([wipe, a.go(x1 - 60, y1 + 150, 700)]);
   band.remove();
   svg.innerHTML = '';
 }
 
-// La photo se précise par carreaux, comme une image en train d'être générée
-async function photo(a: Agent, img: HTMLImageElement) {
+// La photo est posée telle quelle : on l'agrandit d'un coin à l'autre, puis on arrondit ses coins
+async function placePhoto(a: Agent, img: HTMLElement) {
   if (!shown(img)) return;
   const r = box(img),
-    c = document.createElement('canvas'),
-    g = c.getContext('2d')!,
-    dpr = Math.min(2, devicePixelRatio || 1);
-  c.className = 'intro-gen';
-  c.style.cssText = `left:${r.x}px;top:${r.y}px;width:${r.w}px;height:${r.h}px`;
-  c.width = Math.round(r.w * dpr);
-  c.height = Math.round(r.h * dpr);
-  layer!.prepend(c);
-  const f = await a.drag(r, 650, (e) => {
-    c.style.clipPath = `inset(0 ${100 - e * 100}% ${100 - e * 100}% 0 round 16px)`;
-    g.fillStyle = '#e2e8f0';
-    g.fillRect(0, 0, c.width, c.height);
-  });
-  f.end();
-  c.style.clipPath = '';
-  if (img.naturalWidth) {
-    const iw = img.naturalWidth,
-      ih = img.naturalHeight,
-      k = Math.max(r.w / iw, r.h / ih),
-      sw = r.w / k,
-      sh = r.h / k;
-    const levels = [6, 12, 24, 60, 0].map((n) => {
-      const l = document.createElement('canvas');
-      l.width = n || c.width;
-      l.height = n ? (n * 5) / 6 : c.height;
-      const q = l.getContext('2d')!;
-      q.imageSmoothingQuality = 'high';
-      q.drawImage(img, (iw - sw) / 2, (ih - sh) / 2, sw, sh, 0, 0, l.width, l.height);
-      return l;
-    });
-    const C = 12,
-      R = 10,
-      tiles: { x: number; y: number; late: number; was: number }[] = [];
-    for (let y = 0; y < R; y++) {
-      for (let x = 0; x < C; x++) {
-        tiles.push({
-          x,
-          y,
-          late:
-            0.45 * (Math.hypot(x - 5.5, y - 5) / 7.5) +
-            0.25 * Math.abs(Math.sin(x * 12.9 + y * 78.2)),
-          was: -1,
-        });
-      }
-    }
-    g.imageSmoothingEnabled = false;
-    const gen = tween(a.id, 2100, (t) => {
-      for (const q of tiles) {
-        const level = Math.min(4, Math.floor((t * 1.75 - q.late) * 5));
-        if (level < 0 || level === q.was) continue;
-        q.was = level;
-        const l = levels[level],
-          X = Math.round((q.x * c.width) / C),
-          Y = Math.round((q.y * c.height) / R);
-        const X2 = Math.round(((q.x + 1) * c.width) / C),
-          Y2 = Math.round(((q.y + 1) * c.height) / R);
-        g.drawImage(
-          l,
-          (X / c.width) * l.width,
-          (Y / c.height) * l.height,
-          ((X2 - X) / c.width) * l.width,
-          ((Y2 - Y) / c.height) * l.height,
-          X,
-          Y,
-          X2 - X,
-          Y2 - Y
-        );
-      }
-    });
-    const cx = r.x + r.w / 2,
-      cy = r.y + r.h / 2;
-    const stir = tween(a.id, 1950, (t) => {
-      const e = Math.min(1, t * 5),
-        w = t * Math.PI * 4,
-        tx = cx + Math.cos(w) * r.w * 0.32 * (1 - t * 0.4),
-        ty = cy + Math.sin(w) * r.h * 0.3 * (1 - t * 0.4);
-      a.seen(a.x + (tx - a.x) * 0.16 * e, a.y + (ty - a.y) * 0.16 * e);
-    });
-    await Promise.all([gen, stir]);
-  }
+    radius = parseFloat(getComputedStyle(img).borderTopLeftRadius) || 0;
+  style(img, { clipPath: 'inset(0 100% 100% 0)', borderRadius: '0' });
   img.classList.add('on');
-  c.remove();
+  const f = await a.drag(r, 800, (e) => {
+    const rest = 100 - e * 100;
+    img.style.clipPath = `inset(0 ${rest}% ${rest}% 0)`;
+  });
+  img.style.clipPath = '';
+  await a.wait(180);
+  a.down(true);
+  await tween(a.id, 600, (t) => {
+    // Un peu trop rond, puis juste assez : sinon le geste ne se voit pas
+    const now =
+      t < 0.6 ? radius * 2.6 * ease(t / 0.6) : radius * (2.6 - 1.6 * ease((t - 0.6) / 0.4));
+    img.style.borderRadius = `${now}px`;
+    f.label(`Rayon ${Math.round(now)}`);
+    a.seen(r.x + r.w - now * 0.8, r.y + r.h - now * 0.8);
+  });
+  a.down(false);
+  f.end();
 }
 
-// Le titre est d'abord sage, puis corrigé : c'est le punch de l'intro
+// Le titre est d'abord trop sage, puis corrigé : c'est le punch de l'intro
 function prepareTitle(h1: HTMLElement) {
   const label = h1.textContent!.trim();
   const width = box(h1).w;
@@ -479,10 +695,57 @@ async function growTitle(a: Agent, T: Title, from: number) {
   a.down(false);
   f.end();
 }
+// Une bulle de texte posée sur la page : elle y reste jusqu'à ce que le curseur l'efface
+async function writeNote(a: Agent, T: Title, start: string, rest: string) {
+  const text = start + rest;
+  const el = document.createElement('div');
+  el.className = 'intro-note';
+  el.style.setProperty('--c', a.color);
+  el.textContent = text;
+  layer!.append(el);
+  const { width: w, height: h } = el.getBoundingClientRect(),
+    t = textBox(T.h1),
+    beside = t.x + t.w + 56 + w < vw() - 16;
+  // À droite du titre s'il y a la place, sinon juste au-dessus
+  const x = beside ? t.x + t.w + 56 : t.x,
+    y = beside ? t.y + t.h / 2 - h / 2 : t.y - h - 14;
+  Object.assign(el.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` });
+  el.textContent = '';
+  el.style.clipPath = 'inset(0 100% 100% 0)';
+  const f = await a.drag({ x, y, w, h }, 420, (e) => {
+    const rest = 100 - e * 100;
+    el.style.clipPath = `inset(0 ${rest}% ${rest}% 0 round 14px)`;
+  });
+  el.style.clipPath = '';
+  f.end();
+  const type = (from: number, to: number) =>
+    tween(a.id, (to - from) * 65, (k) => {
+      el.textContent = text.slice(0, from + Math.ceil(k * (to - from)));
+    });
+  await type(0, start.length);
+  await a.wait(600); // le temps que la question porte
+  await type(start.length, text.length);
+  return {
+    x: x + w * 0.8,
+    y: y + h * 0.7,
+    erase: async () => {
+      await tween(a.id, 320, (k) => {
+        el.style.opacity = `${1 - k}`;
+        el.style.scale = `${1 - 0.25 * ease(k)}`;
+      });
+      el.remove();
+    },
+  };
+}
+// Volontairement lent, et joué seul : tout le monde doit voir le mot changer
 async function fixTitle(a: Agent, T: Title) {
   const r = box(T.c);
   T.h1.style.setProperty('--c', a.color);
-  await a.go(r.x + r.w + 4, r.y + r.h * 0.6, 420);
+  const note = options.note ? await writeNote(a, T, 'Sérieux ?', ' Non, fun !') : null;
+  // Venu de la gauche, il sélectionne dans le sens de la lecture, sans attendre
+  const forward = options.edges;
+  if (note || !forward) await a.wait(450);
+  await a.go(forward ? r.x : r.x + r.w + 4, r.y + r.h * 0.6, 550);
   a.down(true);
   const letters = [...T.OLD];
   T.c.textContent = '';
@@ -492,34 +755,57 @@ async function fixTitle(a: Agent, T: Title) {
     T.c.append(s);
     return s;
   });
-  await tween(a.id, 320, (t) => {
+  await tween(a.id, 750, (t) => {
     const e = ease(t);
-    a.at(r.x + r.w * (1 - e), r.y + r.h * 0.6);
+    a.at(r.x + r.w * (forward ? e : 1 - e), r.y + r.h * 0.6);
     spans.forEach((s, i) =>
-      s.classList.toggle('intro-pick', i >= Math.floor(letters.length * (1 - e)))
+      s.classList.toggle(
+        'intro-pick',
+        forward ? i < Math.ceil(letters.length * e) : i >= Math.floor(letters.length * (1 - e))
+      )
     );
   });
   a.down(false);
-  await a.wait(200);
+  await a.wait(500);
   T.c.textContent = '';
   T.c.className = 'intro-caret';
-  await a.wait(130);
-  await tween(a.id, 480, (t) => {
+  await a.wait(350);
+  await tween(a.id, 850, (t) => {
     T.c.textContent = T.NEW.slice(0, Math.ceil(t * T.NEW.length));
+    if (forward) return; // il reste au bout du mot pendant que le texte s'écrit
     const b = box(T.c);
     a.at(b.x + b.w + 14, b.y + b.h * 0.6);
   });
   T.c.className = '';
+  await a.wait(450);
+  if (!note) return;
+  await a.go(note.x, note.y, 550);
+  await a.click();
+  await note.erase();
 }
 
 function finish() {
   run++;
-  root.classList.remove('intro');
+  root.classList.remove('intro', 'intro-reveal');
   while (undo.length) undo.pop()!();
   document.querySelectorAll('[data-intro].on').forEach((e) => e.classList.remove('on'));
   layer?.remove();
-  layer = null;
-  onChange?.(false);
+  barLayer?.remove();
+  layer = barLayer = null;
+  onChange?.(false, false);
+}
+// Dès qu'on défile, le reste de la page se montre et l'intro continue en haut, sans nous retenir
+const onScroll = () => {
+  root.classList.toggle('intro-scrolled', scrollY > 40);
+  if (scrollY > 0 && root.classList.contains('intro')) root.classList.add('intro-reveal');
+};
+function makeLayer(name: string) {
+  const el = document.createElement('div');
+  el.id = name;
+  el.className = 'intro-layer';
+  el.setAttribute('aria-hidden', 'true');
+  document.body.append(el);
+  return el;
 }
 const markSeen = () => {
   try {
@@ -529,19 +815,20 @@ const markSeen = () => {
   }
 };
 
-// ---- Le scénario, en millisecondes depuis le début (environ 10 secondes) ----
-async function play() {
+// ---- Le scénario ----
+// `solo` : le nom d'un curseur à jouer seul sur une page vide (barre de test, en développement)
+async function play(solo?: string) {
   finish();
   const id = ++run;
-  scrollTo(0, 0);
-  layer = document.createElement('div');
-  layer.id = 'intro-layer';
-  layer.setAttribute('aria-hidden', 'true');
+  pace = BUILD_PACE;
+  layer = makeLayer('intro-layer');
+  layer.style.height = `${hero.offsetHeight + vh()}px`;
   layer.innerHTML = '<svg></svg>';
   svg = layer.firstElementChild as SVGSVGElement;
-  document.body.append(layer);
+  barLayer = makeLayer('intro-bar-layer');
   root.classList.add('intro');
-  onChange?.(true);
+  onScroll();
+  onChange?.(true, true);
   const covers = [0, 1].map(() => {
     const d = document.createElement('div');
     d.className = 'intro-cover';
@@ -553,117 +840,117 @@ async function play() {
       c.remove();
     })
   );
-  // Le bouton passe par-dessus tout pendant l'intro, puis retourne dans la page
-  const home = btn.parentElement!,
-    focused = document.activeElement === btn;
-  document.body.append(btn);
-  if (focused) btn.focus({ preventScroll: true });
-  undo.push(() => {
-    const f = document.activeElement === btn;
-    home.append(btn);
-    if (f) btn.focus({ preventScroll: true });
-  });
   const w = vw(),
     h = vh(),
-    SMALL = 0.55,
-    phone = w < 700;
-  const gpt = new Agent(id, 'ChatGPT', '#0b7f63', -160, h * 0.62),
-    claude = new Agent(id, 'Claude', '#c2542f', w * 0.3, h + 60);
-  const opus = new Agent(id, 'Opus', '#6d3fd1', w + 40, h * 0.75),
-    fable = new Agent(id, 'Fable', '#cf2a74', -120, h * 0.2);
-  const astra = new Agent(id, 'Astra', '#1466d8', w + 40, h * 0.3),
-    sol = new Agent(id, 'Sol', '#a45f00', w * 0.6, -70);
-  const team = [gpt, claude, opus, fable, astra, sol];
-  t0 = performance.now();
+    SMALL = 0.55;
+  // Entrée en scène après `delay` ms, une seule tâche, puis sortie. Jamais plus de quatre curseurs à la fois.
+  const cast = async (
+    delay: number,
+    name: string,
+    color: string,
+    [x, y]: [number, number],
+    task: (a: Agent) => Promise<void>,
+    on = layer!,
+    side?: Side
+  ) => {
+    if (solo && solo !== name) return;
+    if (delay && !solo) await tween(id, delay);
+    const a = new Agent(id, name, color, x, y, on, side);
+    await task(a);
+    await a.leave();
+  };
   try {
     const T = prepareTitle($('titre'));
+    if (solo === 'Claude') {
+      // Il corrige le titre : il lui en faut un
+      T.a.textContent = T.A;
+      T.b.textContent = T.B;
+      T.c.textContent = T.OLD;
+      T.h1.classList.add('on');
+    }
     await Promise.all([
-      (async () => {
-        // ChatGPT : le titre, puis les boutons
-        await gpt.until(250);
-        await gpt.go(w * 0.36, h * 0.46, 750);
-        await gpt.say('Page blanche. On y va ?', 350);
-        await typeTitle(gpt, T, SMALL);
-        await gpt.until(4500);
-        await gpt.bring(find('b1'), 130, 90);
-        await gpt.bring(find('b2'), 110, 80);
-        await gpt.go(w * 0.3, h * 0.86);
-      })(),
-      (async () => {
-        // Claude : la grande diagonale
-        await claude.until(1500);
-        await drawDiagonal(claude, covers);
-        await claude.until(4300);
-        await claude.go(w * (phone ? 0.55 : 0.47), h * (phone ? 0.1 : 0.24), 700);
-      })(),
-      (async () => {
-        // Fable : la barre du haut
-        await fable.until(1350);
-        await rollLogo(fable, $('logo'));
-        await fable.bring(find('nav'), 90, 110, 380);
-        await fable.bring(find('savant'), -120, 130, 420);
-        await fable.bring(find('menu'), -60, 110, 340);
-        for (const n of ['sep', 's1', 's2', 's3']) {
-          const el = find(n);
-          if (!shown(el)) continue;
-          const r = box(el);
-          await fable.go(r.x + r.w / 2, r.y + r.h / 2 + 4, 170);
-          fable.down(true);
-          el.classList.add('on');
-          await fable.wait(60);
-          fable.down(false);
-        }
-        await fable.go(w * 0.8, h * (phone ? 0.7 : 0.2), 500);
-      })(),
-      (async () => {
-        // Astra : la photo et sa légende
-        await astra.until(2300);
-        await photo(astra, $('photo') as HTMLImageElement);
-        await astra.stream($('legende'), 350);
-      })(),
-      (async () => {
-        // Sol : plus gros !
-        await sol.until(2500);
-        await sol.go(w * 0.44, h * 0.42, 800);
-        await sol.until(3800);
-        await sol.say('Plus gros !', 250);
-        await growTitle(sol, T, SMALL);
-        await sol.go(w * (phone ? 0.12 : 0.42), h * 0.12, 500);
-      })(),
-      (async () => {
-        // Opus : le paragraphe, jeton par jeton
-        await opus.until(3200);
-        await opus.go(w * 0.5, h * 0.7, 700);
-        await opus.until(4100);
-        await opus.stream($('texte'), 1850);
-      })(),
+      // Le titre, d'abord trop petit
+      cast(0, 'ChatGPT', '#0b7f63', [w * 0.36, h * 0.46], async (a) => {
+        await typeTitle(a, T, SMALL);
+        await growTitle(a, T, SMALL);
+      }),
+      // Le logo et le menu
+      cast(
+        300,
+        'Fable',
+        '#cf2a74',
+        [-300, 40],
+        async (a) => {
+          await rollLogo(a, $('logo'));
+          await drawNav(a, find('nav'));
+        },
+        barLayer
+      ),
+      // La grande diagonale
+      cast(900, 'Sol', '#a45f00', [-300, h + 100], (a) => drawDiagonal(a, covers)),
+      // La barre du haut, côté droit
+      cast(
+        1600,
+        'Gemini',
+        '#0e7490',
+        [w * 0.62, h * 0.24],
+        async (a) => {
+          // Fabriqué à gauche de la diagonale, pour ne pas passer par-dessus le travail de Sol
+          const el = find('savant');
+          if (shown(el)) {
+            const b = box(el),
+              dy = w < 1280 ? 72 : 110,
+              line = slope(),
+              edge = line.h.x + line.x(b.y + dy + b.h - line.h.y);
+            const x = w < 700 ? 24 : Math.min(b.x, edge - 70 - b.w);
+            await a.makeButton(el, x - b.x, dy);
+          }
+          const socials = ['s1', 's2', 's3'],
+            together = options.logos === 'ensemble';
+          for (const n of ['menu', 'sep', ...(together ? [] : socials)]) await a.pop(find(n));
+          if (together) await placeSocials(a, socials.map(find));
+        },
+        barLayer
+      ),
+      // La photo et sa légende
+      cast(3350, 'Astra', '#1466d8', [w * 0.55, h * 0.3], async (a) => {
+        await placePhoto(a, $('photo'));
+        await a.write($('legende'), 1300, 1750, 2300);
+      }),
+      // Le paragraphe : il entre par la gauche de l'écran
+      cast(3950, 'Opus', '#6d3fd1', [-110, box($('texte')).y + 30], (a) =>
+        a.write($('texte'), 2400, 2600, 3600)
+      ),
+      // Les boutons
+      cast(3400, 'Haiku', '#4d6b1f', [w * 0.3, h * 0.92], async (a) => {
+        // Sous 1024 px, la photo est juste en dessous : on reste dans l'espace libre au-dessus d'elle
+        const above = w < 1024;
+        await a.makeButton(find('b1'), above ? 100 : 130, above ? 8 : 90);
+        await a.makeButton(find('b2'), above ? -14 : 110, above ? 8 : 80);
+      }),
     ]);
-    await claude.say('Sérieux ? Non.', 200);
-    await fixTitle(claude, T);
+    // Quand tout est fini, Claude arrive seul et corrige le titre
+    pace = FINALE_PACE;
+    const last = box(T.c);
+    await cast(
+      350,
+      'Claude',
+      '#c2542f',
+      [Math.min(last.x + last.w + 24, w - 165), last.y + last.h * 0.85],
+      (a) => fixTitle(a, T),
+      layer!,
+      'left'
+    );
+    if (solo) {
+      onChange?.(true, false); // le résultat reste à l'écran jusqu'au prochain clic
+      return;
+    }
     covers.forEach((c) => {
       c.style.opacity = '0';
     });
-    await claude.wait(250);
-    // Un tour de piste, puis tout le monde sort
-    const cx = w / 2,
-      cy = h / 2,
-      rx = Math.min(w * 0.36, 460),
-      ry = h * 0.3,
-      spot = (i: number, a: number): [number, number] => [
-        cx + Math.cos((i * Math.PI) / 3 + a) * rx,
-        cy + Math.sin((i * Math.PI) / 3 + a) * ry,
-      ];
-    await Promise.all(
-      team.map(async (p, i) => {
-        await p.go(...spot(i, 0), 420);
-        await tween(id, 750, (t) => p.at(...spot(i, t * t * (3 - 2 * t) * Math.PI * 1.2)));
-        const [x, y] = spot(i, Math.PI * 1.2);
-        await p.go(cx + (x - cx) * 3.2, cy + (y - cy) * 3.4, 480);
-      })
-    );
+    await tween(id, 500);
     markSeen();
     finish();
-    yourTurn();
   } catch (e) {
     if (e === STOP) return;
     markSeen();
@@ -671,6 +958,10 @@ async function play() {
     console.error(e); // un bogue de l'intro ne doit jamais cacher la page
   }
 }
+const replay = (solo?: string) => {
+  scrollTo({ top: 0, behavior: 'instant' });
+  return play(solo);
+};
 const skip = () => {
   if (root.classList.contains('intro')) {
     markSeen();
@@ -678,31 +969,11 @@ const skip = () => {
   }
 };
 
-// À la fin, la souris du visiteur reçoit elle aussi son étiquette
-function yourTurn() {
-  if (!matchMedia('(pointer:fine)').matches) return;
-  const id = run;
-  layer = document.createElement('div');
-  layer.id = 'intro-layer';
-  layer.setAttribute('aria-hidden', 'true');
-  document.body.append(layer);
-  const me = new Agent(id, 'Toi, à ton tour', '#016ec1', -400, -400),
-    mine = layer;
-  let since = 0;
-  (me.el.firstElementChild as SVGElement).style.visibility = 'hidden';
-  (function loop() {
-    if (id !== run) return;
-    if (mouse) {
-      me.at(...mouse);
-      since ||= performance.now();
-    }
-    if (since && performance.now() - since > 5000) return mine.remove();
-    requestAnimationFrame(loop);
-  })();
-}
-
 /** Branche l'intro sur la page. Retourne le bouton d'action et le nettoyage à faire en quittant la page. */
-export function mountIntro(button: HTMLElement, changed: (playing: boolean) => void) {
+export function mountIntro(
+  button: HTMLElement,
+  changed: (playing: boolean, busy: boolean) => void
+) {
   root = document.documentElement;
   btn = button;
   onChange = changed;
@@ -713,21 +984,13 @@ export function mountIntro(button: HTMLElement, changed: (playing: boolean) => v
   const on = { signal: events.signal, passive: true };
   let width = innerWidth;
   addEventListener(
-    'pointermove',
-    (e) => {
-      if (e.pointerType === 'mouse') mouse = [e.clientX, e.clientY];
-    },
-    on
-  );
-  addEventListener(
     'keydown',
     (e) => {
       if (e.key === 'Escape') skip();
     },
     on
   );
-  addEventListener('wheel', skip, on);
-  addEventListener('touchmove', skip, on);
+  addEventListener('scroll', onScroll, on);
   addEventListener(
     'resize',
     () => {
@@ -742,7 +1005,9 @@ export function mountIntro(button: HTMLElement, changed: (playing: boolean) => v
   // Le script du <head> a décidé avant le premier affichage. Sans lui (navigation interne), on décide ici.
   if (!window.hubIntro && shouldPlay()) root.classList.add('intro');
   window.hubIntro = 'mounted';
+  onScroll();
   if (root.classList.contains('intro')) {
+    onChange(true, true);
     const img = find('photo') as HTMLImageElement | null;
     Promise.race([
       Promise.allSettled([img?.decode(), document.fonts.ready]),
@@ -755,11 +1020,13 @@ export function mountIntro(button: HTMLElement, changed: (playing: boolean) => v
   return {
     toggle: () => {
       if (root.classList.contains('intro')) skip();
-      else play();
+      else replay();
     },
+    solo: (name: string) => void replay(name),
     destroy: () => {
       events.abort();
       finish();
+      root.classList.remove('intro-scrolled');
     },
   };
 }

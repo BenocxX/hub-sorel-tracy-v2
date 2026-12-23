@@ -1,14 +1,17 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { dev } from '$app/environment';
   import { Button } from '$lib/client/components/ui/button';
   import { mountIntro, STORAGE_KEY } from './hero-intro';
+  import HeroIntroTest from './hero-intro-test.svelte';
 
   let button = $state<HTMLElement | null>(null);
   let playing = $state(false);
+  let busy = $state(false);
   let intro: ReturnType<typeof mountIntro> | undefined;
 
   onMount(() => {
-    intro = mountIntro(button!, (value) => (playing = value));
+    intro = mountIntro(button!, (...now) => ([playing, busy] = now));
     return intro.destroy;
   });
 
@@ -34,3 +37,7 @@
 <Button bind:ref={button} id="intro-btn" variant="outline" onclick={() => intro?.toggle()}>
   {playing ? "Passer l'animation" : "Revoir l'animation"}
 </Button>
+
+{#if dev}
+  <HeroIntroTest {playing} {busy} play={(name) => intro?.solo(name)} />
+{/if}

@@ -1,6 +1,6 @@
 /* Tant que html.intro est là, la page est blanche et l'intro la révèle morceau par morceau. */
 html.intro [data-intro]:not(.on),
-html.intro [data-intro-rest] {
+html.intro:not(.intro-reveal) [data-intro-rest] {
   visibility: hidden;
 }
 html.intro {
@@ -9,13 +9,16 @@ html.intro {
 [data-intro-rest] {
   transition: opacity 0.6s;
 }
-html.intro [data-intro-rest] {
+html.intro:not(.intro-reveal) [data-intro-rest] {
   opacity: 0;
 }
 
-#intro-layer {
-  position: fixed;
-  inset: 0;
+/* Un calque qui défile avec la page, et un autre, fixe, pour la barre du haut */
+.intro-layer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
   z-index: 60;
   overflow: hidden;
   pointer-events: none;
@@ -25,8 +28,16 @@ html.intro [data-intro-rest] {
   position: absolute;
   inset: 0;
   width: 100%;
+  /* La ligne de Sol naît dans le blanc au bas de la section d'accueil, sans toucher la suivante */
+  mask-image: linear-gradient(to top, transparent 24px, #000 128px);
+}
+#intro-bar-layer {
+  position: fixed;
   height: 100%;
-  overflow: visible;
+}
+/* Une fois qu'on défile, les curseurs passent sous la barre du haut */
+html.intro-reveal #intro-layer {
+  z-index: 40;
 }
 .intro-cover {
   position: absolute;
@@ -68,19 +79,6 @@ html.intro [data-intro-rest] {
   border-radius: 4px 14px 14px;
   white-space: nowrap;
   box-shadow: 0 2px 6px #0f172a26;
-}
-.intro-cur.flip span {
-  left: auto;
-  right: 4px;
-  border-radius: 14px 4px 14px 14px;
-}
-.intro-cur.say span {
-  font-size: 18px;
-  padding: 11px 15px;
-  border-radius: 4px 20px 20px;
-}
-.intro-cur.flip.say span {
-  border-radius: 20px 4px 20px 20px;
 }
 .intro-cur svg,
 .intro-cur span {
@@ -138,10 +136,59 @@ html.intro [data-intro-rest] {
   border-radius: 4px;
   white-space: nowrap;
 }
-.intro-gen {
+.intro-small {
+  border-width: 1px;
+}
+.intro-small i {
+  width: 5px;
+  height: 5px;
+  border-width: 1px;
+  margin: 2px;
+}
+/* La mesure à gauche, pour que le nom du curseur ne la cache pas */
+.intro-group em {
+  left: auto;
+  right: 72%;
+  translate: 0;
+}
+.intro-sel em:empty {
+  display: none;
+}
+/* Les carrés des réseaux sociaux, et l'écart montré entre eux */
+.intro-square {
   position: absolute;
-  border-radius: 16px;
+  border-radius: 4px;
+  background: #94a3b8;
+}
+.intro-gap {
+  position: absolute;
+  opacity: 0;
+  background: color-mix(in srgb, #ec4899 28%, transparent);
+}
+.intro-gap.on {
+  opacity: 1;
+}
+/* La bulle que Claude écrit sur la page */
+.intro-note {
+  position: absolute;
   z-index: 1;
+  padding: 12px 18px;
+  border: 2px solid var(--c);
+  border-radius: 14px;
+  background: #fff;
+  color: var(--c);
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  box-shadow: 0 6px 18px #0f172a1f;
+}
+.intro-ring {
+  position: absolute;
+  width: 44px;
+  height: 44px;
+  border: 2px solid var(--c);
+  border-radius: 50%;
 }
 .intro-tok {
   opacity: 0;
@@ -149,6 +196,10 @@ html.intro [data-intro-rest] {
 }
 .intro-tok.on {
   opacity: 1;
+}
+/* La barre de saisie, en ombre pour ne pas déplacer les lettres */
+.intro-tok.typing {
+  box-shadow: 2px 0 0 var(--c);
 }
 .intro-pick {
   background: color-mix(in srgb, var(--c) 28%, transparent);
@@ -163,31 +214,35 @@ html.intro [data-intro-rest] {
   background: var(--c);
 }
 
-/* Le bouton : dans la page au repos, par-dessus tout pendant l'intro */
+/* « Passer » et « Revoir » : fixe au bas de l'écran, et disparaît dès qu'on défile.
+   À gauche quand l'espace y est libre, sinon à droite, loin du bouton « En apprendre plus ». */
 #intro-btn {
-  margin: 24px 0 32px;
-}
-@media (min-width: 1024px) {
-  #intro-btn {
-    position: absolute;
-    bottom: 28px;
-    margin: 0;
-  }
-}
-html.intro #intro-btn {
   position: fixed;
-  left: 20px;
-  bottom: 20px;
-  margin: 0;
-  z-index: 61;
+  z-index: 10;
+  right: 20px;
+  bottom: max(20px, env(safe-area-inset-bottom));
+  transition:
+    opacity 0.25s,
+    visibility 0.25s;
+}
+html.intro-scrolled #intro-btn {
+  opacity: 0;
+  visibility: hidden;
+}
+@media (min-width: 1280px) and (min-height: 720px) {
+  #intro-btn {
+    left: 20px;
+    right: auto;
+  }
 }
 @media (max-width: 640px) {
   .intro-cur span {
     font-size: 13px;
     padding: 6px 9px;
   }
-  .intro-cur.say span {
-    font-size: 15px;
+  .intro-note {
+    font-size: 17px;
+    padding: 8px 13px;
   }
   .intro-cur svg {
     width: 22px;
